@@ -1,3 +1,11 @@
+## 0.2.96 - Iteration 086 - Compiled StateTree execution and ownership
+
+- Add native transient **compiled UStateTree** execution tests for physics-stepped arrival/success, invalid-target failure, cross-system replacement, and explicit stop/restart ownership. Four new tests, expected Orbit total 220, prior 216/216 passing baseline.
+- Orbit StateTree Move task now resolves the owning AIController if Controller is unbound; explicit valid binding retains precedence.
+- Convert task authoring fields from mandatory StateTree Input bindings to editable/bindable Parameters, enabling valid self-contained native StateTree assets.
+- Include native GameplayStateTree plugin dependency for the standard AI StateTree schema, without introducing a custom Orbit AI framework.
+- See `Docs/ITERATION_086.md`. UE 5.8.3 build and runtime validation pending.
+
 ## 0.2.95 - Iteration 085 - Isolated native EQS execution fixture repair
 
 - Explicitly initialize the world's native AI system before resolving its EQS manager in the two isolated-world live EQS tests. FTestWorldWrapper physics/collision availability does not guarantee that the AI system exists.

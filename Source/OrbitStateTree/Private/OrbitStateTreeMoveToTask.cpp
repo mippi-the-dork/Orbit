@@ -39,6 +39,13 @@ EStateTreeRunStatus FOrbitStateTreeMoveToTask::EnterState(
     Data.OwnedRequestId = 0;
     Data.OwnedFollower.Reset();
     AAIController* Controller = Data.Controller.Get();
+    if (!IsValid(Controller))
+    {
+        // UStateTreeAIComponent runs with the controller as execution owner.
+        // Explicit Controller input still wins, but authored AI StateTrees no
+        // longer need a redundant self binding to use an Orbit movement task.
+        Controller = Cast<AAIController>(Context.GetOwner());
+    }
     if (!IsValid(Controller)) return EStateTreeRunStatus::Failed;
     UOrbitAIPathFollowerComponent* Follower = UOrbitAIBlueprintLibrary::GetOrbitFollower(Controller);
     if (!IsValid(Follower)) return EStateTreeRunStatus::Failed;

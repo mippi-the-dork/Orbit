@@ -1,40 +1,48 @@
 {
-  "FileVersion": 3,
-  "Version": 106,
-  "VersionName": "0.2.95",
-  "FriendlyName": "Orbit",
-  "Description": "Arbitrary gravity fields, actor and component sources, character controls and orientation, and optional Mover integration within one plugin.",
-  "Category": "Physics",
-  "CreatedBy": "Mippi",
-  "CanContainContent": false,
-  "IsBetaVersion": true,
-  "Installed": false,
-  "Modules": [
-    {
-      "Name": "Orbit",
-      "Type": "Runtime",
-      "LoadingPhase": "Default"
-    },
-    {
-      "Name": "OrbitEditor",
-      "Type": "Editor",
-      "LoadingPhase": "Default"
-    },
-    {
-      "Name": "OrbitMover",
-      "Type": "Runtime",
-      "LoadingPhase": "PostDefault"
-    },
-    {
-      "Name": "OrbitStateTree",
-      "Type": "Runtime",
-      "LoadingPhase": "Default"
-    }
-  ],
-  "Plugins": [
-    {
-      "Name": "StateTree",
-      "Enabled": true
-    }
-  ]
+    "FileVersion": 3,
+    "Version": 109,
+    "VersionName": "0.2.98",
+    "FriendlyName": "Orbit",
+    "Description": "Arbitrary gravity fields, actor and component sources, character controls and orientation, and optional Mover integration within one plugin.",
+    "Category": "Physics",
+    "CreatedBy": "Mippi",
+    "CanContainContent": false,
+    "IsBetaVersion": true,
+    "Installed": false,
+    "Modules": [
+        {
+            "Name": "Orbit",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
+        },
+        {
+            "Name": "OrbitEditor",
+            "Type": "Editor",
+            "LoadingPhase": "Default"
+        },
+        {
+            "Name": "OrbitMover",
+            "Type": "Runtime",
+            "LoadingPhase": "PostDefault"
+        },
+        {
+            "Name": "OrbitStateTree",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
+        }
+    ],
+    "Plugins": [
+        {
+            "Name": "StateTree",
+            "Enabled": true
+        },
+        {
+            "Name": "GameplayStateTree",
+            "Enabled": true
+        },
+        {
+            "Name": "PropertyBindingUtils",
+            "Enabled": true
+        }
+    ]
 }

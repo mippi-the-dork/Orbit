@@ -9,27 +9,27 @@ class AAIController;
 class AActor;
 class UOrbitAIPathFollowerComponent;
 
-/** Inputs are bindable from ordinary StateTree context/evaluator properties. */
+/** Parameters have editable defaults and optional StateTree bindings; none is implicitly required. */
 USTRUCT(BlueprintType)
 struct ORBITSTATETREE_API FOrbitStateTreeMoveToInstanceData
 {
     GENERATED_BODY()
 
-    /** Bind the current AIController; no Orbit-specific StateTree schema is required. */
-    UPROPERTY(EditAnywhere, Category="Input", meta=(Input))
+    /** Optional controller binding. Without one the StateTree AIController owner is used. */
+    UPROPERTY(EditAnywhere, Category="Input", meta=(Parameter))
     TObjectPtr<AAIController> Controller = nullptr;
 
     /** Optional moving target; when provided this overrides Destination. */
-    UPROPERTY(EditAnywhere, Category="Input", meta=(Input))
+    UPROPERTY(EditAnywhere, Category="Input", meta=(Parameter))
     TObjectPtr<AActor> TargetActor = nullptr;
 
-    UPROPERTY(EditAnywhere, Category="Input", meta=(Input))
+    UPROPERTY(EditAnywhere, Category="Input", meta=(Parameter))
     FVector Destination = FVector::ZeroVector;
 
-    UPROPERTY(EditAnywhere, Category="Input", meta=(Input))
+    UPROPERTY(EditAnywhere, Category="Input", meta=(Parameter))
     FVector SphereCenter = FVector::ZeroVector;
 
-    UPROPERTY(EditAnywhere, Category="Input", meta=(Input, ClampMin="100.0"))
+    UPROPERTY(EditAnywhere, Category="Input", meta=(Parameter, ClampMin="100.0"))
     float SurfaceRadius = 1000.0f;
 
     UPROPERTY(EditAnywhere, Category="Parameter")
