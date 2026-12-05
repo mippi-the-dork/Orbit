@@ -649,4 +649,40 @@ bool FOrbitAINativeEQSGenerator::RunTest(const FString& Parameters)
     return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOrbitAIBatchedGridRequestIsolation,
+    "Orbit.AI.Scale.TwoHundredFiftySixIndependentGridRequests",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOrbitAIBatchedGridRequestIsolation::RunTest(const FString& Parameters)
+{
+    constexpr int32 Lon = 24;
+    constexpr int32 Lat = 13;
+    constexpr int32 Count = 256;
+    TArray<uint8> Clear;
+    Clear.Init(0, Lon * Lat);
+    TArray<uint8> Blocked = Clear;
+    // A wall with a polar gap forces a detour for some requests; every query
+    // receives its own mask, start and goal, with no shared cache or test worlds.
+    for (int32 Row = 3; Row <= 9; ++Row) Blocked[Row * Lon + 12] = 1;
+    const double Started = FPlatformTime::Seconds();
+    for (int32 I = 0; I < Count; ++I)
+    {
+        const int32 Start = 6 * Lon + (I % 10);
+        const int32 Goal = 6 * Lon + 14 + (I % 9);
+        const TArray<uint8>& Mask = (I % 2 == 0) ? Clear : Blocked;
+        TArray<int32> Route;
+        if (!TestTrue(TEXT("Independent query finds a route"),
+            UOrbitAISurfaceNavigation::FindGridRoute(Lon, Lat, Mask, Start, Goal, Route))) return false;
+        if (!TestTrue(TEXT("Endpoints remain request-specific"),
+            Route.Num() >= 2 && Route[0] == Start && Route.Last() == Goal)) return false;
+        for (int32 Node : Route)
+            if (!TestTrue(TEXT("No request traverses a blocked cell"), Mask.IsValidIndex(Node) && !Mask[Node])) return false;
+    }
+    const double Milliseconds = (FPlatformTime::Seconds() - Started) * 1000.0;
+    UE_LOG(LogTemp, Display, TEXT("Orbit AI 256 isolated graph requests: %.3f ms total (%.3f ms/query); excludes surface traces, Chaos and renderer"),
+        Milliseconds, Milliseconds / Count);
+    return true;
+}
+
 #endif

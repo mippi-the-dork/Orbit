@@ -39,6 +39,9 @@ struct ORBIT_API FOrbitAIMoveDiagnostics
     UPROPERTY(BlueprintReadOnly, Category="Orbit|AI|Diagnostics") int32 WaypointCount = 0;
     UPROPERTY(BlueprintReadOnly, Category="Orbit|AI|Diagnostics") int32 SuccessfulReplans = 0;
     UPROPERTY(BlueprintReadOnly, Category="Orbit|AI|Diagnostics") int32 StallReplans = 0;
+    /** A live planet actor supplies the current spherical center. */
+    UPROPERTY(BlueprintReadOnly, Category="Orbit|AI|Diagnostics") bool bTrackingPlanet = false;
+    UPROPERTY(BlueprintReadOnly, Category="Orbit|AI|Diagnostics") FVector CurrentPlanetCenter = FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly, Category="Orbit|AI|Diagnostics") float MovementSpeed = 0.0f;
     UPROPERTY(BlueprintReadOnly, Category="Orbit|AI|Diagnostics") float SecondsStalled = 0.0f;
     UPROPERTY(BlueprintReadOnly, Category="Orbit|AI|Diagnostics") float TangentWaypointDistance = 0.0f;
@@ -112,6 +115,24 @@ public:
     UFUNCTION(BlueprintCallable, Category="Orbit|AI|Surface")
     bool FollowSphericalSurfaceActor(AActor* Goal, FVector SphereCenter, float ReferenceRadius,
         const FOrbitSphericalNavigationSettings& Settings);
+
+    /** Plan against an Actor's current center, then maintain the route if that planet moves.
+     * The location goal stays fixed relative to the planet, not world origin. If the planet
+     * is destroyed, this specific movement request fails instead of using stale waypoints.
+     * This supports one planet per request; interplanetary transfers require an explicit new move.
+     */
+    UFUNCTION(BlueprintCallable, Category="Orbit|AI|Surface|Dynamic")
+    bool FollowMovingPlanetSurfacePath(FVector PlanetRelativeGoal, AActor* Planet,
+        float ReferenceRadius, const FOrbitSphericalNavigationSettings& Settings);
+
+    /** Chase an Actor on a moving planet; the target provides the live world-space destination. */
+    UFUNCTION(BlueprintCallable, Category="Orbit|AI|Surface|Dynamic")
+    bool FollowMovingPlanetSurfaceActor(AActor* Goal, AActor* Planet,
+        float ReferenceRadius, const FOrbitSphericalNavigationSettings& Settings);
+
+    /** Minimum displacement of a tracked planet center before recomputing the route. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Orbit|AI|Surface|Dynamic", meta=(ClampMin="1.0", Units="cm"))
+    float MovingPlanetReplanDistance = 25.0f;
 
     /** Distance the target must move from the last planned goal before recalculating. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Orbit|AI|Surface|Dynamic", meta=(ClampMin="1.0", Units="cm"))
@@ -232,6 +253,9 @@ protected:
 
 private:
     TWeakObjectPtr<AActor> MovingTarget;
+    TWeakObjectPtr<AActor> MovingPlanet;
+    bool bTrackMovingPlanet = false;
+    FVector PlanetRelativeGoal = FVector::ZeroVector;
     bool bSurfaceActorChase = false;
     bool bHasActiveSurfaceRoute = false;
     FVector SurfaceGoal = FVector::ZeroVector;

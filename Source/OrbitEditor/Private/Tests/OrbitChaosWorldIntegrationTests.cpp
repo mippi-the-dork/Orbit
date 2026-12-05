@@ -1645,5 +1645,41 @@ bool FOrbit065ProjectilePredictionFieldTest::RunTest(const FString& Parameters)
     return true;
 }
 
+// Iteration 096: shared-fixture lifecycle stress in one automation execution.
+// This is intentionally D3D12-independent, and exercises the same temporary
+// Chaos worlds as the existing physics tests. It does NOT assert GPU cleanup.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOrbit096RepeatedWorldLifecycle,
+    "Orbit.Physics.IntegrationWorld.RepeatedWorldLifecycleAndClaimRelease",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOrbit096RepeatedWorldLifecycle::RunTest(const FString& Parameters)
+{
+    using namespace OrbitWorldIntegrationTests;
+    FScopedOrbitTestSettings Settings;
+    constexpr int32 Iterations = 16;
+    for (int32 Iteration = 0; Iteration < Iterations; ++Iteration)
+    {
+        // Each fixture owns an independent FTestWorldWrapper. Its scope ends
+        // before the next world is created, including on early return.
+        FFixture Fixture(*this);
+        if (!Fixture.Create()) { return false; }
+        AOrbitGravitySource* Source = Fixture.Source();
+        if (!TestNotNull(TEXT("Lifecycle gravity source"), Source)) { return false; }
+        Source->Shape = EOrbitGravityShape::Directional;
+        UStaticMeshComponent* Body = Fixture.Cube(FVector(0.0, 0.0, 700.0));
+        if (!TestNotNull(TEXT("Lifecycle physics body"), Body)) { return false; }
+        if (!Fixture.Begin() || !Fixture.Step(8)) { return false; }
+        UOrbitWorldSubsystem* Subsystem = Fixture.World->GetSubsystem<UOrbitWorldSubsystem>();
+        if (!TestNotNull(TEXT("Per-world Orbit subsystem"), Subsystem)) { return false; }
+        if (!TestTrue(TEXT("Source claims body in current world"),
+            Subsystem->IsOrbitManagedPhysicsBody(Body))) { return false; }
+        Source->Destroy();
+        if (!Fixture.Step(8)) { return false; }
+        if (!TestFalse(TEXT("Source destruction releases body ownership"),
+            Subsystem->IsOrbitManagedPhysicsBody(Body))) { return false; }
+    }
+    AddInfo(FString::Printf(TEXT("Orbit lifecycle: %d independent worlds created, stepped, and scoped for teardown"), Iterations));
+    return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS (Iterations 060-063)
 

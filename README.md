@@ -459,3 +459,7 @@ Spherical Actor tracking recalculates routes only after a configurable displacem
 ### Gravity Debug Volume (v0.2.93)
 
 The placeable **Orbit Debug Volume Actor** samples the combined gravity field across a bounded 3D grid. Configure the gravity channel, density, arrow color, length and **arrow thickness**. **Evaluation Mode** defaults to *Automatic (Interval)*; switch to *Manual (Refresh Only)* to freeze a world-space field snapshot, then use **Refresh Gravity Preview** in the Actor Details panel or Blueprint to update it. Appearance-only edits redraw cached values without querying gravity. See [Iteration 083](Docs/ITERATION_083.md) for verification steps and snapshot behavior.
+
+
+### StateTree possession lifecycle (v0.3.0 Alpha)
+The Orbit native StateTree Move task binds optional parameters, captures its controller/pawn at entry and fails if possession changes during execution. Request cleanup remains identity-scoped. See `Docs/ITERATION_090.md`.

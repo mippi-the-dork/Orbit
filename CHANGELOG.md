@@ -1,3 +1,8 @@
+## v0.3.0 Alpha (Iteration 090)
+- Compiled StateTree task controller/pawn identity tracking and possession-safe request cleanup.
+- Six new native compiled execution tests for possession changes, target loss and repeated restarts.
+- See `Docs/ITERATION_090.md`.
+
 ## 0.2.96 - Iteration 086 - Compiled StateTree execution and ownership
 
 - Add native transient **compiled UStateTree** execution tests for physics-stepped arrival/success, invalid-target failure, cross-system replacement, and explicit stop/restart ownership. Four new tests, expected Orbit total 220, prior 216/216 passing baseline.

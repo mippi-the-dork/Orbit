@@ -1,6 +1,7 @@
 #include "OrbitStateTreeMoveToTask.h"
 #include "OrbitAIBlueprintLibrary.h"
 #include "AIController.h"
+#include "GameFramework/Pawn.h"
 #include "OrbitAIPathFollowerComponent.h"
 #include "StateTreeExecutionContext.h"
 
@@ -32,12 +33,22 @@ EStateTreeRunStatus FOrbitStateTreeMoveToTask::EvaluateRequest(
     }
 }
 
+bool FOrbitStateTreeMoveToTask::IsExecutionOwnerCurrent(AAIController* Controller,
+    const APawn* Pawn, const UOrbitAIPathFollowerComponent* Follower)
+{
+    return IsValid(Controller) && IsValid(Pawn) && IsValid(Follower)
+        && Controller->GetPawn() == Pawn && Follower->GetOwner() == Pawn
+        && UOrbitAIBlueprintLibrary::GetOrbitFollower(Controller) == Follower;
+}
+
 EStateTreeRunStatus FOrbitStateTreeMoveToTask::EnterState(
     FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
 {
     FInstanceDataType& Data = Context.GetInstanceData(*this);
     Data.OwnedRequestId = 0;
     Data.OwnedFollower.Reset();
+    Data.OwnedController.Reset();
+    Data.OwnedPawn.Reset();
     AAIController* Controller = Data.Controller.Get();
     if (!IsValid(Controller))
     {
@@ -48,7 +59,9 @@ EStateTreeRunStatus FOrbitStateTreeMoveToTask::EnterState(
     }
     if (!IsValid(Controller)) return EStateTreeRunStatus::Failed;
     UOrbitAIPathFollowerComponent* Follower = UOrbitAIBlueprintLibrary::GetOrbitFollower(Controller);
-    if (!IsValid(Follower)) return EStateTreeRunStatus::Failed;
+    if (!IsValid(Follower) || !IsExecutionOwnerCurrent(Controller, Controller->GetPawn(), Follower))
+        return EStateTreeRunStatus::Failed;
+    APawn* StartingPawn = Controller->GetPawn();
     int32 StartedId = 0;
     const bool bStarted = IsValid(Data.TargetActor.Get())
         ? UOrbitAIBlueprintLibrary::MoveToActor(Controller, Data.TargetActor.Get(),
@@ -58,6 +71,8 @@ EStateTreeRunStatus FOrbitStateTreeMoveToTask::EnterState(
     if (!bStarted) return EStateTreeRunStatus::Failed;
     Data.OwnedRequestId = StartedId;
     Data.OwnedFollower = Follower;
+    Data.OwnedController = Controller;
+    Data.OwnedPawn = StartingPawn;
     return EvaluateRequest(Follower, Data.OwnedRequestId);
 }
 
@@ -65,6 +80,14 @@ EStateTreeRunStatus FOrbitStateTreeMoveToTask::Tick(
     FStateTreeExecutionContext& Context, float DeltaTime) const
 {
     const FInstanceDataType& Data = Context.GetInstanceData(*this);
+    // A generic AAIController can change possession without Orbit's specialized
+    // OnUnPossess hook. Never allow a stale StateTree to finish the old pawn's move.
+    // ExitState will abort only our request ID, not a replacement request.
+    if (!IsExecutionOwnerCurrent(Data.OwnedController.Get(), Data.OwnedPawn.Get(),
+        Data.OwnedFollower.Get()))
+    {
+        return EStateTreeRunStatus::Failed;
+    }
     return EvaluateRequest(Data.OwnedFollower.Get(), Data.OwnedRequestId);
 }
 
@@ -81,4 +104,6 @@ void FOrbitStateTreeMoveToTask::ExitState(
     }
     Data.OwnedRequestId = 0;
     Data.OwnedFollower.Reset();
+    Data.OwnedController.Reset();
+    Data.OwnedPawn.Reset();
 }

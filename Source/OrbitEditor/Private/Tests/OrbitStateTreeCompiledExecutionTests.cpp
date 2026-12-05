@@ -19,6 +19,8 @@
 #include "StateTreeCompilerLog.h"
 #include "StateTreeExecutionContext.h"
 #include "StateTreeInstanceData.h"
+#include "PropertyBindingPath.h"
+#include "StructUtils/PropertyBag.h"
 #include "Components/StateTreeAIComponentSchema.h"
 #include "UObject/UnrealType.h"
 
@@ -42,6 +44,8 @@ namespace OrbitCompiledStateTree
         FStateTreeInstanceData TreeInstance;
         TUniquePtr<FStateTreeExecutionContext> Context;
         FString LastFixtureError;
+        FInstancedPropertyBag TargetParameters;
+        bool bUsesTargetBinding = false;
 
         bool Fail(const TCHAR* Message)
         {
@@ -88,7 +92,7 @@ namespace OrbitCompiledStateTree
             return Controller->GetPawn() == Character;
         }
 
-        bool CompileTree(const FVector& Destination, float Radius = 1000.0f)
+        bool CompileTree(const FVector& Destination, float Radius = 1000.0f, AActor* Target = nullptr)
         {
             // EditorData is owned by UStateTree. Set its reflected UObject slot
             // rather than relying on its visibility across engine versions.
@@ -108,6 +112,27 @@ namespace OrbitCompiledStateTree
             // Deliberately leave Controller unbound. Orbit resolves the native
             // AIController from the StateTree execution owner.
             Defaults->Destination = Destination;
+            // Level actors must never be embedded in StateTree asset defaults.
+            // For target-tracking tests, author a real StateTree parameter binding,
+            // then pass the live actor as a per-execution parameter after compilation.
+            Defaults->TargetActor = nullptr;
+            if (Target)
+            {
+                constexpr const TCHAR* TargetParameterName = TEXT("OrbitTestTarget");
+                FInstancedPropertyBag& RootParameters = const_cast<FInstancedPropertyBag&>(
+                    EditorData->GetRootParametersPropertyBag());
+                RootParameters.AddProperty(FName(TargetParameterName), EPropertyBagPropertyType::Object,
+                    AActor::StaticClass());
+                EditorData->AddPropertyBinding(
+                    FPropertyBindingPath(EditorData->GetRootParametersGuid(), FName(TargetParameterName)),
+                    FPropertyBindingPath(TaskNode.ID, GET_MEMBER_NAME_CHECKED(FOrbitStateTreeMoveToInstanceData, TargetActor)));
+                bUsesTargetBinding = true;
+                TargetParameters = RootParameters;
+                if (TargetParameters.SetValueObject(FName(TargetParameterName), Target) != EPropertyBagResult::Success)
+                {
+                    return Fail(TEXT("Cannot assign runtime target to the StateTree global parameter bag"));
+                }
+            }
             Defaults->SphereCenter = FVector::ZeroVector;
             Defaults->SurfaceRadius = Radius;
             Defaults->NavigationSettings.LongitudeSamples = 24;
@@ -140,6 +165,15 @@ namespace OrbitCompiledStateTree
             }
             return (Context->IsValid() && Context->AreContextDataViewsValid())
                 || Fail(TEXT("Compiled StateTree execution context/schema is invalid"));
+        }
+
+        EStateTreeRunStatus StartTree()
+        {
+            // UE 5.8: use the non-deprecated Start API, preserving the runtime
+            // property-bag struct view only for tests that author a target binding.
+            FStateTreeExecutionContext::FStartParameters StartParameters;
+            StartParameters.InitialGlobalParameters = bUsesTargetBinding ? TargetParameters.GetValue() : FConstStructView();
+            return Context->Start(StartParameters);
         }
 
         void Step(float DeltaTime = 1.0f / 60.0f)
@@ -246,4 +280,158 @@ bool FOrbitCompiledStateTreeStopAndRestart::RunTest(const FString& Parameters)
     return true;
 }
 
+
+/** A generic AIController must not leave an owned move running after unpossession. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOrbitCompiledStateTreeUnpossess,
+    "Orbit.AI.Native.CompiledStateTree.UnpossessCancelsOwnedMove",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOrbitCompiledStateTreeUnpossess::RunTest(const FString& Parameters)
+{
+    using namespace OrbitCompiledStateTree;
+    FFixture F;
+    if (!TestTrue(TEXT("Create possessed Character"), F.CreateWorld())) return false;
+    if (!F.CompileTree(FVector(809.0169f, 587.7853f, 0.0f))) { AddError(F.LastFixtureError); return false; }
+    if (!TestEqual(TEXT("StateTree starts"), F.Context->Start(), EStateTreeRunStatus::Running)) return false;
+    const int32 OwnedId = F.Follower->MoveRequestId;
+    F.Controller->UnPossess();
+    TestNull(TEXT("Controller is genuinely unpossessed"), F.Controller->GetPawn());
+    EStateTreeRunStatus Status = F.Context->Tick(1.0f / 60.0f);
+    if (Status == EStateTreeRunStatus::Running) Status = F.Context->Tick(1.0f / 60.0f);
+    TestEqual(TEXT("Compiled failure transition executes after loss of possession"), Status, EStateTreeRunStatus::Failed);
+    TestFalse(TEXT("Former pawn's owned movement is cancelled"), F.Follower->bFollowingPath);
+    TestEqual(TEXT("Cancellation preserves request identity"), F.Follower->MoveRequestId, OwnedId);
+    return true;
+}
+
+/** Possession switch invalidates the old task without cancelling the new pawn's unrelated request. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOrbitCompiledStateTreePossessionSwitch,
+    "Orbit.AI.Native.CompiledStateTree.PossessionSwitchRejectsStaleFollower",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOrbitCompiledStateTreePossessionSwitch::RunTest(const FString& Parameters)
+{
+    using namespace OrbitCompiledStateTree;
+    FFixture F;
+    if (!TestTrue(TEXT("Create possessed Character"), F.CreateWorld())) return false;
+    if (!F.CompileTree(FVector(809.0169f, 587.7853f, 0.0f))) { AddError(F.LastFixtureError); return false; }
+    if (!TestEqual(TEXT("StateTree starts"), F.Context->Start(), EStateTreeRunStatus::Running)) return false;
+    ACharacter* OtherPawn = F.World->SpawnActor<ACharacter>();
+    if (!TestNotNull(TEXT("Replacement pawn spawned"), OtherPawn)) return false;
+    F.Controller->Possess(OtherPawn);
+    TestTrue(TEXT("Controller switched pawns"), F.Controller->GetPawn() == OtherPawn);
+    EStateTreeRunStatus Status = F.Context->Tick(1.0f / 60.0f);
+    if (Status == EStateTreeRunStatus::Running) Status = F.Context->Tick(1.0f / 60.0f);
+    TestEqual(TEXT("Original StateTree fails after possession switch"), Status, EStateTreeRunStatus::Failed);
+    TestFalse(TEXT("Old owned follower is stopped"), F.Follower->bFollowingPath);
+    TestFalse(TEXT("New pawn has no Orbit path follower"),
+        FOrbitStateTreeMoveToTask::IsExecutionOwnerCurrent(F.Controller, F.Character, F.Follower));
+    return true;
+}
+
+/** If another system has already replaced the request, stale StateTree teardown must leave it running. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOrbitCompiledStateTreeUnpossessReplacement,
+    "Orbit.AI.Native.CompiledStateTree.UnpossessDoesNotCancelReplacement",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOrbitCompiledStateTreeUnpossessReplacement::RunTest(const FString& Parameters)
+{
+    using namespace OrbitCompiledStateTree;
+    FFixture F;
+    if (!TestTrue(TEXT("Create possessed Character"), F.CreateWorld())) return false;
+    if (!F.CompileTree(FVector(809.0169f, 587.7853f, 0.0f))) { AddError(F.LastFixtureError); return false; }
+    if (!TestEqual(TEXT("StateTree starts"), F.Context->Start(), EStateTreeRunStatus::Running)) return false;
+    const int32 OldId = F.Follower->MoveRequestId;
+    FOrbitSphericalNavigationSettings Settings;
+    Settings.LongitudeSamples = 24;
+    Settings.LatitudeSamples = 13;
+    if (!TestTrue(TEXT("Second system replaces move"), F.Follower->FollowSphericalSurfacePath(
+        FVector(1000.0f * FMath::Cos(0.85f), 1000.0f * FMath::Sin(0.85f), 0.0f),
+        FVector::ZeroVector, 1000.0f, Settings))) return false;
+    const int32 NewId = F.Follower->MoveRequestId;
+    if (!TestTrue(TEXT("Replacement ID changed"), NewId > OldId)) return false;
+    F.Controller->UnPossess();
+    EStateTreeRunStatus Status = F.Context->Tick(1.0f / 60.0f);
+    if (Status == EStateTreeRunStatus::Running) Status = F.Context->Tick(1.0f / 60.0f);
+    TestEqual(TEXT("Stale StateTree fails"), Status, EStateTreeRunStatus::Failed);
+    TestTrue(TEXT("Replacement move remains active"), F.Follower->bFollowingPath);
+    TestEqual(TEXT("Replacement identity was not cancelled"), F.Follower->MoveRequestId, NewId);
+    F.Follower->StopFollowing();
+    return true;
+}
+
+/** The same compiled asset must safely reacquire the controller and a new request on restart. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOrbitCompiledStateTreeRepossessRestart,
+    "Orbit.AI.Native.CompiledStateTree.RepossessRestartReacquiresOwnership",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOrbitCompiledStateTreeRepossessRestart::RunTest(const FString& Parameters)
+{
+    using namespace OrbitCompiledStateTree;
+    FFixture F;
+    if (!TestTrue(TEXT("Create possessed Character"), F.CreateWorld())) return false;
+    if (!F.CompileTree(FVector(809.0169f, 587.7853f, 0.0f))) { AddError(F.LastFixtureError); return false; }
+    if (!TestEqual(TEXT("First run starts"), F.Context->Start(), EStateTreeRunStatus::Running)) return false;
+    const int32 FirstId = F.Follower->MoveRequestId;
+    F.Controller->UnPossess();
+    F.Context->Stop(EStateTreeRunStatus::Stopped);
+    TestFalse(TEXT("First run cancelled"), F.Follower->bFollowingPath);
+    F.Controller->Possess(F.Character);
+    TestTrue(TEXT("Original pawn repossessed"), F.Controller->GetPawn() == F.Character);
+    TestEqual(TEXT("Restarted compiled tree runs"), F.Context->Start(), EStateTreeRunStatus::Running);
+    TestTrue(TEXT("Restart creates a fresh request ID"), F.Follower->MoveRequestId > FirstId);
+    TestTrue(TEXT("New request still moving"), F.Follower->bFollowingPath);
+    F.Context->Stop(EStateTreeRunStatus::Stopped);
+    TestFalse(TEXT("Restart cleanup stops owned move"), F.Follower->bFollowingPath);
+    return true;
+}
+
+
+/** An Actor-targeted compiled task must fail when its target disappears mid-chase. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOrbitCompiledStateTreeTargetLoss,
+    "Orbit.AI.Native.CompiledStateTree.DestroyedTargetFailsWithoutStaleMove",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOrbitCompiledStateTreeTargetLoss::RunTest(const FString& Parameters)
+{
+    using namespace OrbitCompiledStateTree;
+    FFixture F;
+    if (!TestTrue(TEXT("Create planet and controller"), F.CreateWorld())) return false;
+    AActor* Target = F.World->SpawnActor<AActor>();
+    if (!TestNotNull(TEXT("Target actor spawned"), Target)) return false;
+    Target->SetActorLocation(FVector(809.0169f, 587.7853f, 0.0f));
+    if (!F.CompileTree(FVector::ZeroVector, 1000.0f, Target)) { AddError(F.LastFixtureError); return false; }
+    if (!TestEqual(TEXT("Actor chase compiled and started"), F.StartTree(), EStateTreeRunStatus::Running)) return false;
+    const int32 StartedId = F.Follower->MoveRequestId;
+    Target->Destroy();
+    F.Step();
+    EStateTreeRunStatus Status = F.Context->Tick(1.0f / 60.0f);
+    if (Status == EStateTreeRunStatus::Running) Status = F.Context->Tick(1.0f / 60.0f);
+    TestEqual(TEXT("Target loss fires compiled failure transition"), Status, EStateTreeRunStatus::Failed);
+    TestFalse(TEXT("Destroyed-target follower stops"), F.Follower->bFollowingPath);
+    TestEqual(TEXT("Target loss retains request identity"), F.Follower->MoveRequestId, StartedId);
+    return true;
+}
+
+/** Repeated task cancellation must never reuse request IDs or strand movement. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOrbitCompiledStateTreeRepeatRestart,
+    "Orbit.AI.Native.CompiledStateTree.RepeatedStopRestartIdentity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOrbitCompiledStateTreeRepeatRestart::RunTest(const FString& Parameters)
+{
+    using namespace OrbitCompiledStateTree;
+    FFixture F;
+    if (!TestTrue(TEXT("Create planet and controller"), F.CreateWorld())) return false;
+    if (!F.CompileTree(FVector(809.0169f, 587.7853f, 0.0f))) { AddError(F.LastFixtureError); return false; }
+    int32 PreviousId = 0;
+    for (int32 Iteration = 0; Iteration < 8; ++Iteration)
+    {
+        if (!TestEqual(TEXT("Compiled tree starts again"), F.Context->Start(), EStateTreeRunStatus::Running)) return false;
+        const int32 CurrentId = F.Follower->MoveRequestId;
+        if (!TestTrue(TEXT("Each start receives a unique newer request ID"), CurrentId > PreviousId)) return false;
+        if (!TestTrue(TEXT("Task starts a real movement"), F.Follower->bFollowingPath)) return false;
+        F.Context->Stop(EStateTreeRunStatus::Stopped);
+        if (!TestFalse(TEXT("Stop aborts only the current task"), F.Follower->bFollowingPath)) return false;
+        TestEqual(TEXT("Stop does not advance request identity"), F.Follower->MoveRequestId, CurrentId);
+        PreviousId = CurrentId;
+    }
+    return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
+

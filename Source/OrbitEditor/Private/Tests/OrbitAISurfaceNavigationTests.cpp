@@ -253,4 +253,122 @@ bool FOrbitAISurfaceFollowerReplan::RunTest(const FString& Parameters)
     return true;
 }
 
+
+// Moving-planet requests use the same real collision planner as static routes.
+// This integration fixture checks center movement, planet destruction, and request identity.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOrbitAIMovingPlanetLifecycle,
+    "Orbit.AI.Surface.IntegrationWorld.MovingPlanetReplanAndSourceLoss",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOrbitAIMovingPlanetLifecycle::RunTest(const FString& Parameters)
+{
+    FTestWorldWrapper TestWorld;
+    if (!TestTrue(TEXT("Moving planet fixture world"), TestWorld.CreateTestWorld(EWorldType::Game))) return false;
+    UWorld* World = TestWorld.GetTestWorld();
+    if (!TestNotNull(TEXT("World"), World)) return false;
+    AActor* Planet = World->SpawnActor<AActor>();
+    if (!TestNotNull(TEXT("Planet"), Planet)) return false;
+    USphereComponent* Surface = NewObject<USphereComponent>(Planet, TEXT("OrbitMovingSurface"));
+    Planet->AddInstanceComponent(Surface);
+    Planet->SetRootComponent(Surface);
+    Surface->InitSphereRadius(1000.0f);
+    Surface->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    Surface->SetCollisionResponseToAllChannels(ECR_Block);
+    Surface->RegisterComponent();
+    ACharacter* Character = World->SpawnActor<ACharacter>();
+    if (!TestNotNull(TEXT("Character"), Character)) return false;
+    Character->SetActorRotation(FQuat::FindBetweenNormals(FVector::UpVector, FVector::ForwardVector));
+    const float HalfHeight = Character->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    Character->SetActorLocation(FVector(1000.0 + HalfHeight + 3.0, 0.0, 0.0), false, nullptr, ETeleportType::TeleportPhysics);
+    UOrbitAIPathFollowerComponent* Follower = NewObject<UOrbitAIPathFollowerComponent>(Character);
+    Character->AddInstanceComponent(Follower);
+    Follower->RegisterComponent();
+    Follower->bRequireGrounded = false;
+    Follower->MovingPlanetReplanDistance = 10.0f;
+    FOrbitSphericalNavigationSettings Settings;
+    Settings.LongitudeSamples = 24;
+    Settings.LatitudeSamples = 13;
+    const FVector RelativeGoal(0, 1000, 0);
+    if (!TestTrue(TEXT("Planet-relative route accepted"), Follower->FollowMovingPlanetSurfacePath(
+        RelativeGoal, Planet, 1000.0f, Settings))) return false;
+    const int32 OriginalRequest = Follower->MoveRequestId;
+    TestTrue(TEXT("Planet tracked"), Follower->GetMoveDiagnostics().bTrackingPlanet);
+    const FVector Offset(0, 35, 0);
+    Planet->SetActorLocation(Offset, false, nullptr, ETeleportType::TeleportPhysics);
+    Character->SetActorLocation(Character->GetActorLocation() + Offset, false, nullptr, ETeleportType::TeleportPhysics);
+    Follower->TickComponent(1.0f / 60.0f, LEVELTICK_All, nullptr);
+    TestTrue(TEXT("Route remains active after moving center"), Follower->bFollowingPath);
+    TestEqual(TEXT("Moving planet triggers replan"), Follower->SurfaceReplanCount, 1);
+    TestEqual(TEXT("Replan does not replace move ownership"), Follower->MoveRequestId, OriginalRequest);
+    TestTrue(TEXT("Diagnostics report moved planet center"),
+        Follower->GetMoveDiagnostics().CurrentPlanetCenter.Equals(Offset, 0.1));
+    TestTrue(TEXT("Destination moves with planet"),
+        FVector::Dist(Follower->Waypoints.Last(), Offset + RelativeGoal) < 100.0);
+    Planet->Destroy();
+    Follower->TickComponent(1.0f / 60.0f, LEVELTICK_All, nullptr);
+    TestFalse(TEXT("Destroyed planet ends stale route"), Follower->bFollowingPath);
+    TestEqual(TEXT("Planet lost means failed, not succeeded"), Follower->LastMoveResult, EOrbitAIMoveResult::Failed);
+    TestFalse(TEXT("Old request cannot abort a completed failure"), Follower->AbortMoveRequest(OriginalRequest));
+    TestFalse(TEXT("No stale planet tracking after failure"), Follower->GetMoveDiagnostics().bTrackingPlanet);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOrbitAIMultiplePlanetIsolation,
+    "Orbit.AI.Surface.IntegrationWorld.MultiplePlanetCollisionIsolation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOrbitAIMultiplePlanetIsolation::RunTest(const FString& Parameters)
+{
+    FTestWorldWrapper TestWorld;
+    if (!TestTrue(TEXT("Multiple planet fixture world"), TestWorld.CreateTestWorld(EWorldType::Game))) return false;
+    UWorld* World = TestWorld.GetTestWorld();
+    if (!TestNotNull(TEXT("World"), World)) return false;
+    const FVector Centers[] = { FVector::ZeroVector, FVector(5000, 0, 0) };
+    AActor* Planets[2] = {};
+    for (int32 I = 0; I < 2; ++I)
+    {
+        Planets[I] = World->SpawnActor<AActor>();
+        if (!TestNotNull(TEXT("Planet"), Planets[I])) return false;
+        USphereComponent* Surface = NewObject<USphereComponent>(Planets[I]);
+        Planets[I]->AddInstanceComponent(Surface);
+        Planets[I]->SetRootComponent(Surface);
+        Surface->InitSphereRadius(1000.0f);
+        Surface->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        Surface->SetCollisionResponseToAllChannels(ECR_Block);
+        Surface->RegisterComponent();
+        Planets[I]->SetActorLocation(Centers[I]);
+    }
+    FOrbitSphericalNavigationSettings Settings;
+    Settings.LongitudeSamples = 24;
+    Settings.LatitudeSamples = 13;
+    TArray<FVector> First, Second;
+    FString Reason;
+    TestTrue(TEXT("First planet path"), UOrbitAISurfaceNavigation::FindSphericalSurfacePath(World,
+        Centers[0] + FVector(1000, 0, 0), Centers[0] + FVector(0, 1000, 0), Centers[0],
+        1000.0f, Settings, First, Reason));
+    TestTrue(TEXT("Second planet path"), UOrbitAISurfaceNavigation::FindSphericalSurfacePath(World,
+        Centers[1] + FVector(1000, 0, 0), Centers[1] + FVector(0, 1000, 0), Centers[1],
+        1000.0f, Settings, Second, Reason));
+    if (First.IsEmpty() || Second.IsEmpty()) return false;
+    for (const FVector& Point : First)
+        TestTrue(TEXT("First planet waypoints stay in first frame"),
+            FMath::Abs(FVector::Dist(Point, Centers[0]) - 1000.0) < 3.0);
+    for (const FVector& Point : Second)
+        TestTrue(TEXT("Second planet waypoints stay in second frame"),
+            FMath::Abs(FVector::Dist(Point, Centers[1]) - 1000.0) < 3.0);
+    Planets[0]->Destroy();
+    TArray<FVector> Fresh;
+    TestTrue(TEXT("Destroying first planet does not invalidate second planet"),
+        UOrbitAISurfaceNavigation::FindSphericalSurfacePath(World,
+            Centers[1] + FVector(1000, 0, 0), Centers[1] + FVector(0, 1000, 0), Centers[1],
+            1000.0f, Settings, Fresh, Reason));
+    TestTrue(TEXT("Second planet route is deterministic"), Fresh == Second);
+    TestFalse(TEXT("Removed first planet never returns stale cached route"),
+        UOrbitAISurfaceNavigation::FindSphericalSurfacePath(World,
+            Centers[0] + FVector(1000, 0, 0), Centers[0] + FVector(0, 1000, 0), Centers[0],
+            1000.0f, Settings, Fresh, Reason));
+    TestTrue(TEXT("Failure has no cached waypoints"), Fresh.IsEmpty());
+    return true;
+}
+
 #endif

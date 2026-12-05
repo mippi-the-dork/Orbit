@@ -28,6 +28,8 @@ FOrbitAIMoveDiagnostics UOrbitAIPathFollowerComponent::GetMoveDiagnostics() cons
     Snapshot.WaypointCount = Waypoints.Num();
     Snapshot.SuccessfulReplans = SurfaceReplanCount;
     Snapshot.StallReplans = StallReplanAttempts;
+    Snapshot.bTrackingPlanet = bTrackMovingPlanet && MovingPlanet.IsValid();
+    Snapshot.CurrentPlanetCenter = bTrackMovingPlanet ? SurfaceCenter : FVector::ZeroVector;
     Snapshot.MovementSpeed = LastMovementSpeed;
     Snapshot.SecondsStalled = SecondsWithoutMovement;
     Snapshot.TangentWaypointDistance = TangentDistanceToWaypoint;
@@ -116,6 +118,9 @@ bool UOrbitAIPathFollowerComponent::FollowWaypoints(const TArray<FVector>& NewWa
         }
     }
     MovingTarget.Reset();
+    MovingPlanet.Reset();
+    bTrackMovingPlanet = false;
+    PlanetRelativeGoal = FVector::ZeroVector;
     bSurfaceActorChase = false;
     bHasActiveSurfaceRoute = false;
     ++MoveRequestId;
@@ -300,6 +305,42 @@ bool UOrbitAIPathFollowerComponent::FollowSphericalSurfaceActor(AActor* Goal, FV
     return true;
 }
 
+bool UOrbitAIPathFollowerComponent::FollowMovingPlanetSurfacePath(FVector InPlanetRelativeGoal,
+    AActor* Planet, float ReferenceRadius, const FOrbitSphericalNavigationSettings& Settings)
+{
+    if (!IsValid(Planet) || Planet == GetOwner() || InPlanetRelativeGoal.ContainsNaN())
+    {
+        LastPathStatus = TEXT("Invalid moving planet or local destination");
+        return false;
+    }
+    const FVector Center = Planet->GetActorLocation();
+    if (Center.ContainsNaN() || !FollowSphericalSurfacePath(Center + InPlanetRelativeGoal,
+        Center, ReferenceRadius, Settings)) return false;
+    MovingPlanet = Planet;
+    bTrackMovingPlanet = true;
+    PlanetRelativeGoal = InPlanetRelativeGoal;
+    LastPathStatus = TEXT("Following moving planet surface");
+    return true;
+}
+
+bool UOrbitAIPathFollowerComponent::FollowMovingPlanetSurfaceActor(AActor* Goal, AActor* Planet,
+    float ReferenceRadius, const FOrbitSphericalNavigationSettings& Settings)
+{
+    if (!IsValid(Planet) || Planet == Goal || Planet == GetOwner() ||
+        !IsValid(Goal) || Goal == GetOwner())
+    {
+        LastPathStatus = TEXT("Invalid planet or chase target");
+        return false;
+    }
+    const FVector Center = Planet->GetActorLocation();
+    if (Center.ContainsNaN() || !FollowSphericalSurfaceActor(Goal, Center, ReferenceRadius, Settings)) return false;
+    MovingPlanet = Planet;
+    bTrackMovingPlanet = true;
+    PlanetRelativeGoal = Goal->GetActorLocation() - Center;
+    LastPathStatus = TEXT("Chasing on moving planet surface");
+    return true;
+}
+
 bool UOrbitAIPathFollowerComponent::AbortMoveRequest(int32 ExpectedRequestId)
 {
     if (!bFollowingPath || ExpectedRequestId <= 0 || ExpectedRequestId != MoveRequestId)
@@ -319,6 +360,27 @@ bool UOrbitAIPathFollowerComponent::ReplanSphericalSurfacePathNow()
     {
         LastPathStatus = TEXT("No active spherical route to replan");
         return false;
+    }
+    if (bTrackMovingPlanet)
+    {
+        if (!MovingPlanet.IsValid())
+        {
+            StopFollowing();
+            LastMoveResult = EOrbitAIMoveResult::Failed;
+            LastPathStatus = TEXT("Tracked planet lost");
+            return false;
+        }
+        const FVector NewCenter = MovingPlanet->GetActorLocation();
+        if (NewCenter.ContainsNaN())
+        {
+            StopFollowing();
+            LastMoveResult = EOrbitAIMoveResult::Failed;
+            LastPathStatus = TEXT("Invalid tracked planet center");
+            return false;
+        }
+        SurfaceCenter = NewCenter;
+        SurfaceGoal = bSurfaceActorChase && MovingTarget.IsValid()
+            ? MovingTarget->GetActorLocation() : NewCenter + PlanetRelativeGoal;
     }
     TArray<FVector> NewPath;
     FString Failure;
@@ -347,6 +409,9 @@ void UOrbitAIPathFollowerComponent::StopFollowing()
     bFollowingPath = false;
     CurrentWaypointIndex = INDEX_NONE;
     MovingTarget.Reset();
+    MovingPlanet.Reset();
+    bTrackMovingPlanet = false;
+    PlanetRelativeGoal = FVector::ZeroVector;
     bSurfaceActorChase = false;
     bHasActiveSurfaceRoute = false;
     TimeUntilRouteCheck = 0.0f;
@@ -381,6 +446,29 @@ void UOrbitAIPathFollowerComponent::TickComponent(float DeltaTime, ELevelTick Ti
         LastMoveResult = EOrbitAIMoveResult::Failed;
         LastPathStatus = TEXT("Invalid movement or waypoint state");
         return;
+    }
+    if (bTrackMovingPlanet)
+    {
+        if (!MovingPlanet.IsValid())
+        {
+            StopFollowing();
+            LastMoveResult = EOrbitAIMoveResult::Failed;
+            LastPathStatus = TEXT("Tracked planet lost");
+            return;
+        }
+        const FVector LatestCenter = MovingPlanet->GetActorLocation();
+        if (LatestCenter.ContainsNaN())
+        {
+            StopFollowing();
+            LastMoveResult = EOrbitAIMoveResult::Failed;
+            LastPathStatus = TEXT("Invalid tracked planet center");
+            return;
+        }
+        if (FVector::DistSquared(LatestCenter, SurfaceCenter) >=
+            FMath::Square(FMath::Max(1.0f, MovingPlanetReplanDistance)))
+        {
+            if (!ReplanSphericalSurfacePathNow()) return;
+        }
     }
     if (bSurfaceActorChase)
     {
@@ -451,6 +539,9 @@ void UOrbitAIPathFollowerComponent::TickComponent(float DeltaTime, ELevelTick Ti
         bFollowingPath = false;
         bHasActiveSurfaceRoute = false;
         MovingTarget.Reset();
+        MovingPlanet.Reset();
+        bTrackMovingPlanet = false;
+        PlanetRelativeGoal = FVector::ZeroVector;
         CurrentWaypointIndex = INDEX_NONE;
         bSurfaceActorChase = false;
         LastMoveResult = EOrbitAIMoveResult::Succeeded;
